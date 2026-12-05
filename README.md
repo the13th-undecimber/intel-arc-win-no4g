@@ -1,4 +1,4 @@
-# no-4g
+# intel-arc-win-no4g
 
 Enable a large Resizable BAR for an Intel Arc card under Windows on a machine
 whose firmware publishes **no MMIO window above 4 GiB**.
@@ -8,7 +8,7 @@ volatile: it is applied from a UEFI Shell before Windows starts, and it is gone
 at the next power-off.
 
 If your firmware already publishes a window above 4 GiB, you do not need any of
-this. Use [intel-arc-win-4g](../../../intel-arc-win-4g) instead — it is the
+this. Use [intel-arc-win-4g](https://github.com/the13th-undecimber/intel-arc-win-4g) instead — it is the
 same idea without the ACPI work.
 
 ---
