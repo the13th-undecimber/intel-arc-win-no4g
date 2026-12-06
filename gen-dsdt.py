@@ -30,6 +30,8 @@ import sys
 import tempfile
 
 ACPI_LIVE = "/sys/firmware/acpi/tables/DSDT"
+IOMEM = "/proc/iomem"
+CPUINFO = "/proc/cpuinfo"
 
 BUFFER_OP = 0x11
 SCOPE_OP = 0x10
@@ -260,6 +262,52 @@ def unexpected_changes(before, after):
     return noise
 
 
+# --- choosing the window ---------------------------------------------------
+
+def physical_address_bits():
+    try:
+        with open(CPUINFO) as fh:
+            for line in fh:
+                if line.startswith("address sizes"):
+                    return int(line.split(":")[1].split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    return 39
+
+
+def highest_address_in_use(path=IOMEM):
+    """The top of everything the kernel knows about: RAM, MMIO, all of it."""
+    top = 0
+    try:
+        with open(path) as fh:
+            for line in fh:
+                span = line.split(":")[0].strip()
+                if "-" not in span:
+                    continue
+                try:
+                    top = max(top, int(span.split("-")[1], 16))
+                except ValueError:
+                    continue
+    except OSError:
+        return None
+    return top
+
+
+def choose_window(top, bits):
+    """First naturally aligned window clear of everything, largest that fits.
+
+    Being generous costs nothing: address space above the top of RAM is not a
+    resource anyone else wants. Being aligned keeps the bridge arithmetic
+    simple further down the line.
+    """
+    limit = (1 << bits) - 1
+    for size in (64 << 30, 16 << 30, 4 << 30):
+        base = (top + size) // size * size
+        if base + size - 1 <= limit:
+            return base, size
+    return None, None
+
+
 # --- main ------------------------------------------------------------------
 
 def parse_size(text):
@@ -281,9 +329,10 @@ def main():
     ap.add_argument("-i", "--input", default=ACPI_LIVE,
                     help="DSDT to patch (default: the running machine's)")
     ap.add_argument("-o", "--output", default="dsdt.aml")
-    ap.add_argument("--base", required=True,
-                    help="window base, e.g. 0x1000000000")
-    ap.add_argument("--size", required=True, help="window size, e.g. 64G")
+    ap.add_argument("--base", help="window base, e.g. 0x1000000000. Chosen "
+                                   "for you if left out")
+    ap.add_argument("--size", help="window size, e.g. 64G. Chosen for you if "
+                                   "left out")
     ap.add_argument("--rev", default=hex(today),
                     help="OEM revision to stamp, for checking afterwards "
                          "which table the OS loaded (default: today's date)")
@@ -291,8 +340,30 @@ def main():
                     help="skip the disassembly check. Do not.")
     args = ap.parse_args()
 
-    base, size, revision = int(args.base, 0), parse_size(args.size), \
-        int(args.rev, 0)
+    revision = int(args.rev, 0)
+    if bool(args.base) != bool(args.size):
+        die("--base and --size go together; give both or neither")
+
+    if args.base:
+        base, size = int(args.base, 0), parse_size(args.size)
+    else:
+        top = highest_address_in_use()
+        if top is None:
+            die("cannot read %s, so a window cannot be chosen. Run this with "
+                "sudo, or pass --base and --size." % IOMEM)
+        if top == 0:
+            die("%s reads as empty, which is what an unprivileged read looks "
+                "like. Run this with sudo." % IOMEM)
+        bits = physical_address_bits()
+        base, size = choose_window(top, bits)
+        if base is None:
+            die("this processor addresses %d bits and everything up to "
+                "0x%X is already spoken for; no window fits. Pass --base and "
+                "--size if you know better." % (bits, top))
+        print("everything in use ends at 0x%X, processor addresses %d bits"
+              % (top, bits))
+        print("chose a %d GiB window at 0x%X" % (size >> 30, base))
+
     if base < (1 << 32):
         die("the point of this is a window above 4 GiB; --base is below it")
     if size & (size - 1):
@@ -364,6 +435,10 @@ def main():
                 print()
                 print("window  0x%X - 0x%X" % (base, base + size - 1))
                 print("stamped OEM revision %08X" % revision)
+                print()
+                print("next, with the same base:")
+                print("    sudo ./gen-rebar-nsh.sh -b 0x%X" % base)
+                print()
                 print("after booting, confirm the OS took this table:")
                 print("    reg query HKLM\\HARDWARE\\ACPI\\DSDT /s")
                 print("  the last part of the key should be %08X" % revision)

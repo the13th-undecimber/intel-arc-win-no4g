@@ -45,6 +45,24 @@ firmware has published it and before the OS loader consumes it.
 
 Nothing is written to flash or to NVRAM. Power off and the machine is as it was.
 
+## Where the window goes
+
+`gen-dsdt.py` picks the address rather than asking, because the three things
+that constrain it are all readable.
+
+It takes the highest address in `/proc/iomem` — the top of everything the
+kernel knows about, RAM and MMIO together — and puts the window on the first
+naturally aligned boundary above it. The size is the largest of 64, 16 or 4 GiB
+that still fits under the processor's physical address limit, read from
+`/proc/cpuinfo`.
+
+Generous on purpose. Address space above the top of RAM is not a resource
+anyone is competing for, and alignment keeps the bridge window arithmetic
+further down the line simple. On the verified machine this lands on
+`0x1000000000` with 64 GiB, of which 4 GiB is used.
+
+`--base` and `--size` override it, together.
+
 ## Changing the firmware's output, not its input
 
 There is a published route for the Dell Precision 5820 that reaches the same
@@ -175,11 +193,19 @@ Everything else here is reasoning from that one machine. In particular:
 
 ## Two notes that cost time and are not in the procedure
 
-**The firmware picks the primary display by slot order.** On this machine the
-setup utility offers a primary VGA choice and the firmware ignores it: the card
-in the lowest-numbered slot gets the console, whatever the setting says.
-Unplugging the monitor does not move it either. If the Arc needs to be a
-non-display card, it has to be in the higher-numbered slot physically.
+**The firmware decides which card is the console, and will not be argued
+with.** The setup utility offers a primary VGA choice per slot; it was pointed
+at the other card and disregarded. The console stayed with the card in the
+lower-numbered slot, which here was the Arc, and unplugging that card's monitor
+did not move it either. Whether swapping the two cards between slots would move
+it was not tried.
+
+That turned out not to matter. With the memory-decode write left out, the Arc
+being the console is survivable: it went dark the moment the script ran, the
+second card carried on uninterrupted, and the Arc came back by itself and was
+Windows' primary display afterwards. What the firmware did in between is not
+known. So the second card is not there to take the console away from the Arc —
+it is there so that something is still on screen while the Arc is not.
 
 **Windows redraws the manufacturer logo itself**, from the BGRT table, on every
 normal boot. It is not evidence that POST ran again. Several hours went into
